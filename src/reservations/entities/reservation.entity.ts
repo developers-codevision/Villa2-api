@@ -42,8 +42,11 @@ export class Reservation {
   @Column({ type: 'varchar', length: 20, unique: true, nullable: true })
   reservationNumber: string | null;
 
-  @Column({ type: 'int', nullable: false })
-  roomId: number;
+  @Column({ type: 'varchar', length: 50, unique: true, nullable: true })
+  externalRef: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  roomId: number | null;
 
   @ManyToOne(() => Room)
   @JoinColumn({ name: 'roomId' })

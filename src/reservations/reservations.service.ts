@@ -73,6 +73,35 @@ export class ReservationsService {
   }
 
   async create(dto: CreateReservationDto): Promise<Reservation> {
+    if (dto.externalRef) {
+      const existing = await this.reservationRepository.findOne({
+        where: { externalRef: dto.externalRef },
+      });
+
+      if (existing) {
+        return this.update(existing.id, { ...dto, suppressNotification: true });
+      }
+
+      if (!dto.reservationNumber) {
+        throw new ConflictException(
+          'reservationNumber is required with externalRef.',
+        );
+      }
+
+      const numberOwner = await this.reservationRepository.findOne({
+        where: { reservationNumber: dto.reservationNumber },
+      });
+      if (numberOwner) {
+        throw new ConflictException(
+          'reservationNumber already belongs to a different reservation',
+        );
+      }
+
+      if (!dto.mainGuest) {
+        throw new ConflictException('ERP reservation requires mainGuest.');
+      }
+    }
+
     // Determinar tipo de reserva
     const reservationType = dto.type ?? ReservationType.ROOM;
 
@@ -86,6 +115,20 @@ export class ReservationsService {
   private async createRoomReservation(
     dto: CreateReservationDto,
   ): Promise<Reservation> {
+    if (dto.externalRef && dto.totalPrice === undefined) {
+      throw new ConflictException('ERP room reservation requires totalPrice.');
+    }
+    if (
+      !dto.roomId ||
+      !dto.checkInDate ||
+      !dto.checkOutDate ||
+      dto.baseGuestsCount === undefined
+    ) {
+      throw new ConflictException(
+        'Room reservation requires roomId, checkInDate, checkOutDate and baseGuestsCount.',
+      );
+    }
+
     const room = await this.roomRepository.findOne({
       where: { id: dto.roomId },
     });
@@ -119,18 +162,20 @@ export class ReservationsService {
       adjustedCheckOutDate,
     );
 
-    const client = this.clientRepository.create({
-      firstName: dto.mainGuest.firstName,
-      lastName: dto.mainGuest.lastName,
-      sex: mapSexToClientSex(dto.mainGuest.sex),
-      email: dto.mainGuest.email,
-      phone: dto.mainGuest.phone,
-      idNumber: dto.mainGuest.idNumber,
-    });
-    const savedClient = await this.clientRepository.save(client);
+    const savedClient = dto.mainGuest
+      ? await this.resolveClient(dto.mainGuest)
+      : await this.clientRepository.save(
+          this.clientRepository.create({
+            firstName: 'Reserva',
+            lastName: 'ERP',
+            sex: ClientSex.OTHER,
+          }),
+        );
 
     // Get current prices from settings
-    const prices = await this.settingsService.getPrices();
+    const prices = dto.externalRef
+      ? { transferOneWayPrice: 0, transferRoundTripPrice: 0, breakfastPrice: 0 }
+      : await this.settingsService.getPrices();
 
     // Calculate total price using adjusted dates
     const rawCheckIn = new Date(adjustedCheckInDate);
@@ -164,7 +209,9 @@ export class ReservationsService {
       }
       basePrice = (hoursCount / 24) * Number(room.pricePerNight);
       extraGuestsCharge =
-        (hoursCount / 24) * (dto.extraGuestsCount ?? 0) * Number(room.extraGuestCharge);
+        (hoursCount / 24) *
+        (dto.extraGuestsCount ?? 0) *
+        Number(room.extraGuestCharge);
     }
 
     // Use dynamic prices from settings
@@ -182,7 +229,9 @@ export class ReservationsService {
       : 0;
     const additionalCharges = earlyCheckInFee + lateCheckOutFee;
 
-    const totalPrice =
+    const totalPrice = dto.externalRef
+      ? dto.totalPrice!
+      :
       basePrice +
       extraGuestsCharge +
       transferCharge +
@@ -193,14 +242,15 @@ export class ReservationsService {
     console.log(typeof totalPrice);
 
     const reservation = this.reservationRepository.create({
-      reservationNumber: generateReservationNumber(),
-      roomId: dto.roomId,
+      reservationNumber: dto.reservationNumber ?? generateReservationNumber(),
+      externalRef: dto.externalRef ?? null,
+      roomId: dto.roomId!,
       clientId: savedClient.id,
       checkInDate: adjustedCheckInDate,
       checkOutDate: adjustedCheckOutDate,
       status: mapStatusToEntity(dto.status) ?? ReservationStatus.PENDING,
       type: ReservationType.ROOM,
-      baseGuestsCount: dto.baseGuestsCount,
+      baseGuestsCount: dto.baseGuestsCount!,
       extraGuestsCount: dto.extraGuestsCount ?? 0,
       notes: dto.notes,
       observations: dto.observations,
@@ -210,7 +260,7 @@ export class ReservationsService {
       transferOneWay: dto.transferOneWay ?? false,
       transferRoundTrip: dto.transferRoundTrip ?? false,
       breakfasts: dto.breakfasts ?? 0,
-      totalPrice,
+      totalPrice: dto.totalPrice ?? totalPrice,
     });
 
     return this.reservationRepository.save(reservation);
@@ -219,6 +269,9 @@ export class ReservationsService {
   private async createTerraceReservation(
     dto: CreateReservationDto,
   ): Promise<Reservation> {
+    if (dto.externalRef) {
+      throw new ConflictException('ERP terrace reservations are not supported.');
+    }
     // Para terraza, checkInDate debe incluir la hora en formato ISO (ej: 2026-03-30T14:00:00)
     const checkInDate = dto.checkInDate;
     const hoursCount = dto.hoursCount ?? 4;
@@ -233,23 +286,22 @@ export class ReservationsService {
     );
 
     // Crear cliente para la reserva de terraza
-    const client = this.clientRepository.create({
-      firstName: dto.mainGuest?.firstName ?? 'Terraza',
-      lastName: dto.mainGuest?.lastName ?? 'Reserva',
-      sex: dto.mainGuest?.sex
-        ? mapSexToClientSex(dto.mainGuest.sex)
-        : ClientSex.OTHER,
-      email: dto.mainGuest?.email,
-      phone: dto.mainGuest?.phone,
-      idNumber: dto.mainGuest?.idNumber,
-    });
-    const savedClient = await this.clientRepository.save(client);
+    const savedClient = dto.mainGuest
+      ? await this.resolveClient(dto.mainGuest)
+      : await this.clientRepository.save(
+          this.clientRepository.create({
+            firstName: 'Terraza',
+            lastName: 'Reserva',
+            sex: ClientSex.OTHER,
+          }),
+        );
 
     // Generar número de reserva para terraza
     const reservationNumber = this.generateTerraceReservationNumber();
 
     const reservation = this.reservationRepository.create({
-      reservationNumber,
+      reservationNumber: dto.reservationNumber ?? reservationNumber,
+      externalRef: dto.externalRef ?? null,
       roomId: null, // Las reservas de terraza no tienen habitación asignada
       clientId: savedClient.id,
       checkInDate,
@@ -265,6 +317,31 @@ export class ReservationsService {
     });
 
     return this.reservationRepository.save(reservation);
+  }
+
+  private async resolveClient(
+    mainGuest: CreateReservationDto['mainGuest'],
+  ): Promise<Client> {
+    const existing = mainGuest.idNumber
+      ? await this.clientRepository.findOne({
+          where: { idNumber: mainGuest.idNumber },
+        })
+      : null;
+
+    if (existing) {
+      return existing;
+    }
+
+    return this.clientRepository.save(
+      this.clientRepository.create({
+        firstName: mainGuest.firstName,
+        lastName: mainGuest.lastName,
+        sex: mainGuest.sex ? mapSexToClientSex(mainGuest.sex) : null,
+        email: mainGuest.email,
+        phone: mainGuest.phone,
+        idNumber: mainGuest.idNumber,
+      }),
+    );
   }
 
   async findAll(): Promise<Reservation[]> {
@@ -285,6 +362,7 @@ export class ReservationsService {
     const {
       page = 1,
       limit = 10,
+      idAfter,
       sortBy = 'id',
       sortOrder = 'DESC',
       reservationNumber,
@@ -307,6 +385,10 @@ export class ReservationsService {
       .createQueryBuilder('reservation')
       .leftJoinAndSelect('reservation.room', 'room')
       .leftJoinAndSelect('reservation.client', 'client');
+
+    if (idAfter !== undefined) {
+      queryBuilder.andWhere('reservation.id > :idAfter', { idAfter });
+    }
 
     // Apply filters
     if (reservationNumber) {
@@ -445,7 +527,30 @@ export class ReservationsService {
 
   async update(id: number, dto: UpdateReservationDto): Promise<Reservation> {
     const reservation = await this.findOne(id);
+    if (
+      dto.externalRef !== undefined &&
+      dto.externalRef !== reservation.externalRef
+    ) {
+      throw new ConflictException(
+        'externalRef cannot change after reservation creation.',
+      );
+    }
+
+    if (
+      dto.reservationNumber !== undefined &&
+      dto.reservationNumber !== reservation.reservationNumber
+    ) {
+      throw new ConflictException(
+        'reservationNumber cannot change after reservation creation.',
+      );
+    }
+
     const previousStatus = reservation.status;
+
+    if (reservation.externalRef && dto.mainGuest !== undefined) {
+      const client = await this.resolveClient(dto.mainGuest);
+      reservation.clientId = client.id;
+    }
 
     let roomChanged = false;
     if (dto.roomId !== undefined) {
@@ -546,12 +651,13 @@ export class ReservationsService {
 
     // Recalculate total price if room, dates, extra guests, transfers, or breakfasts changed
     if (
-      roomChanged ||
-      dateOrFlagChanged ||
-      dto.extraGuestsCount !== undefined ||
-      dto.transferOneWay !== undefined ||
-      dto.transferRoundTrip !== undefined ||
-      dto.breakfasts !== undefined
+      !reservation.externalRef &&
+      (roomChanged ||
+        dateOrFlagChanged ||
+        dto.extraGuestsCount !== undefined ||
+        dto.transferOneWay !== undefined ||
+        dto.transferRoundTrip !== undefined ||
+        dto.breakfasts !== undefined)
     ) {
       const room = await this.roomRepository.findOne({
         where: { id: reservation.roomId },
@@ -568,7 +674,8 @@ export class ReservationsService {
       const rawCheckInUpdate = new Date(reservation.checkInDate);
       const rawCheckOutUpdate = new Date(reservation.checkOutDate);
       const hoursCountUpdate = Math.round(
-        (rawCheckOutUpdate.getTime() - rawCheckInUpdate.getTime()) / (1000 * 60 * 60),
+        (rawCheckOutUpdate.getTime() - rawCheckInUpdate.getTime()) /
+          (1000 * 60 * 60),
       );
 
       const checkIn = new Date(rawCheckInUpdate);
@@ -596,7 +703,9 @@ export class ReservationsService {
         }
         basePrice = (hoursCountUpdate / 24) * Number(room.pricePerNight);
         extraGuestsCharge =
-          (hoursCountUpdate / 24) * reservation.extraGuestsCount * Number(room.extraGuestCharge);
+          (hoursCountUpdate / 24) *
+          reservation.extraGuestsCount *
+          Number(room.extraGuestCharge);
       }
 
       // Use dynamic prices from settings
@@ -615,39 +724,47 @@ export class ReservationsService {
       const additionalCharges = earlyCheckInFee + lateCheckOutFee;
 
       reservation.totalPrice =
+        dto.totalPrice ??
         basePrice +
-        extraGuestsCharge +
-        transferCharge +
-        breakfastsCharge +
-        additionalCharges;
+          extraGuestsCharge +
+          transferCharge +
+          breakfastsCharge +
+          additionalCharges;
+    }
+
+    if (dto.totalPrice !== undefined) {
+      reservation.totalPrice = dto.totalPrice;
     }
 
     if (dto.mainGuest !== undefined) {
-      const client = await this.clientRepository.findOne({
-        where: { id: reservation.clientId },
-      });
-      if (!client) {
-        throw new NotFoundException(
-          `Client with ID ${reservation.clientId} not found`,
-        );
-      }
+      if (!reservation.externalRef) {
+        const client = await this.clientRepository.findOne({
+          where: { id: reservation.clientId },
+        });
+        if (!client) {
+          throw new NotFoundException(
+            `Client with ID ${reservation.clientId} not found`,
+          );
+        }
 
-      client.firstName = dto.mainGuest.firstName ?? client.firstName;
-      client.lastName = dto.mainGuest.lastName ?? client.lastName;
-      client.sex =
-        dto.mainGuest.sex !== undefined
-          ? mapSexToClientSex(dto.mainGuest.sex)
-          : client.sex;
-      client.email = dto.mainGuest.email ?? client.email;
-      client.phone = dto.mainGuest.phone ?? client.phone;
-      await this.clientRepository.save(client);
+        client.firstName = dto.mainGuest.firstName ?? client.firstName;
+        client.lastName = dto.mainGuest.lastName ?? client.lastName;
+        client.sex =
+          dto.mainGuest.sex !== undefined
+            ? mapSexToClientSex(dto.mainGuest.sex)
+            : client.sex;
+        client.email = dto.mainGuest.email ?? client.email;
+        client.phone = dto.mainGuest.phone ?? client.phone;
+        await this.clientRepository.save(client);
+      }
     }
 
     const savedReservation = await this.reservationRepository.save(reservation);
 
     if (
       previousStatus !== ReservationStatus.CONFIRMED &&
-      savedReservation.status === ReservationStatus.CONFIRMED
+      savedReservation.status === ReservationStatus.CONFIRMED &&
+      !dto.suppressNotification
     ) {
       const reservationWithRelations = await this.findOne(savedReservation.id);
       await this.emailNotificationService.sendGuestReservationConfirmedEmail({
@@ -1149,6 +1266,7 @@ export class ReservationsService {
       {
         status: ReservationStatus.PENDING,
         paymentExpiresAt: LessThan(new Date()),
+        externalRef: null,
       },
       { status: ReservationStatus.CANCELLED },
     );

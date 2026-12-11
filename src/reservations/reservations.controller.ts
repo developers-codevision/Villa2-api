@@ -430,6 +430,9 @@ export class ReservationsController {
   }
 
   @Put(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN, UserRole.COMERCIAL)
+  @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Update a reservation' })
   @ApiResponse({
     status: 200,

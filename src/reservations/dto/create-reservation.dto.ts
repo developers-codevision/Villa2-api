@@ -157,14 +157,40 @@ export class CreateReservationGuestDto {
 }
 
 export class CreateReservationDto {
-  @ApiProperty({
-    description: 'Room id (habitacion_id) - REQUIRED',
+  @ApiPropertyOptional({
+    description: 'Reservation number supplied by ERP',
+    maxLength: 20,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  reservationNumber?: string;
+
+  @ApiPropertyOptional({
+    description: 'Idempotency reference supplied by ERP',
+    maxLength: 50,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  externalRef?: string;
+
+  @ApiPropertyOptional({
+    description: 'Suppress guest email for ERP synchronization',
+  })
+  @IsOptional()
+  @IsBoolean()
+  suppressNotification?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Room ID; required for room reservations.',
     example: 12,
     minimum: 1,
   })
+  @IsOptional()
   @IsInt()
   @Min(1)
-  roomId: number;
+  roomId?: number;
 
   @ApiPropertyOptional({
     description:
@@ -184,14 +210,15 @@ export class CreateReservationDto {
   @IsDateString()
   checkOutDate?: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     description:
-      'Main guest (customer) information - REQUIRED. This will be stored in the clients table',
+      'Main guest (customer) information. Required for website bookings.',
     type: () => CreateReservationMainGuestDto,
   })
+  @IsOptional()
   @ValidateNested()
   @Type(() => CreateReservationMainGuestDto)
-  mainGuest: CreateReservationMainGuestDto;
+  mainGuest?: CreateReservationMainGuestDto;
 
   @ApiPropertyOptional({
     description: 'Base guests count (cantidad_base). Must be greater than 0',

@@ -12,6 +12,13 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ReservationStatus } from '../entities/reservation.entity';
 
 export class FindReservationsDto {
+  @ApiPropertyOptional({ description: 'Return reservations with ID greater than this value.', minimum: 0 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  idAfter?: number;
+
   @ApiPropertyOptional({
     description: 'Número de página',
     default: 1,
